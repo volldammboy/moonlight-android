@@ -189,10 +189,192 @@ public class VirtualControllerConfigurationLoader {
     private static final int GUIDE_X = START_X-BACK_X;
     private static final int GUIDE_Y = START_BACK_Y;
 
+    // The default portrait controls are specified using a grid of 72*128 cells at 9:16
+    private static int portraitScale(int units, int width) {
+        return (int) (((float) width / (float) 72) * (float) units);
+    }
+
+    private static void createPortraitDefaultLayout(final VirtualController controller,
+                                                    final Context context,
+                                                    final PreferenceConfiguration config,
+                                                    final int width,
+                                                    final int height) {
+        // Displace the lower controls down for screens taller than 16:9
+        int bottomDisplacement = height - width * 128 / 72;
+        if (bottomDisplacement < 0) {
+            bottomDisplacement = 0;
+        }
+
+        if (!config.onlyL3R3)
+        {
+            // Triggers and bumpers across the top edge
+            controller.addElement(createLeftTrigger(
+                    1, "LT", -1, controller, context),
+                    portraitScale(1, width),
+                    portraitScale(12, width),
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_LB,
+                    ControllerPacket.LB_FLAG, 0, 1, "LB", -1, controller, context),
+                    portraitScale(16, width),
+                    portraitScale(12, width),
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_RB,
+                    ControllerPacket.RB_FLAG, 0, 1, "RB", -1, controller, context),
+                    portraitScale(42, width),
+                    portraitScale(12, width),
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+
+            controller.addElement(createRightTrigger(
+                    1, "RT", -1, controller, context),
+                    portraitScale(57, width),
+                    portraitScale(12, width),
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+
+            // Face buttons (diamond) on the right side, above the right stick
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_A,
+                    !config.flipFaceButtons ? ControllerPacket.A_FLAG : ControllerPacket.B_FLAG, 0, 1,
+                    !config.flipFaceButtons ? "A" : "B", -1, controller, context),
+                    portraitScale(51, width),
+                    portraitScale(48, width),
+                    portraitScale(10, width),
+                    portraitScale(10, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_B,
+                    config.flipFaceButtons ? ControllerPacket.A_FLAG : ControllerPacket.B_FLAG, 0, 1,
+                    config.flipFaceButtons ? "A" : "B", -1, controller, context),
+                    portraitScale(61, width),
+                    portraitScale(38, width),
+                    portraitScale(10, width),
+                    portraitScale(10, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_X,
+                    !config.flipFaceButtons ? ControllerPacket.X_FLAG : ControllerPacket.Y_FLAG, 0, 1,
+                    !config.flipFaceButtons ? "X" : "Y", -1, controller, context),
+                    portraitScale(41, width),
+                    portraitScale(38, width),
+                    portraitScale(10, width),
+                    portraitScale(10, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_Y,
+                    config.flipFaceButtons ? ControllerPacket.X_FLAG : ControllerPacket.Y_FLAG, 0, 1,
+                    config.flipFaceButtons ? "X" : "Y", -1, controller, context),
+                    portraitScale(51, width),
+                    portraitScale(28, width),
+                    portraitScale(10, width),
+                    portraitScale(10, width)
+            );
+
+            // Left stick above, d-pad at the bottom-left corner
+            controller.addElement(createLeftStick(controller, context),
+                    portraitScale(2, width),
+                    portraitScale(66, width) + bottomDisplacement,
+                    portraitScale(24, width),
+                    portraitScale(24, width)
+            );
+
+            controller.addElement(createDigitalPad(controller, context),
+                    portraitScale(4, width),
+                    portraitScale(94, width) + bottomDisplacement,
+                    portraitScale(24, width),
+                    portraitScale(24, width)
+            );
+
+            // Right stick above the bottom edge
+            controller.addElement(createRightStick(controller, context),
+                    portraitScale(46, width),
+                    portraitScale(66, width) + bottomDisplacement,
+                    portraitScale(24, width),
+                    portraitScale(24, width)
+            );
+
+            // Back / Start at the bottom center
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_BACK,
+                    ControllerPacket.BACK_FLAG, 0, 2, "BACK", -1, controller, context),
+                    portraitScale(28, width),
+                    portraitScale(106, width) + bottomDisplacement,
+                    portraitScale(10, width),
+                    portraitScale(6, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_START,
+                    ControllerPacket.PLAY_FLAG, 0, 3, "START", -1, controller, context),
+                    portraitScale(42, width),
+                    portraitScale(106, width) + bottomDisplacement,
+                    portraitScale(10, width),
+                    portraitScale(6, width)
+            );
+        }
+        else
+        {
+            // L3/R3 only mode at the bottom corners
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_LSB,
+                    ControllerPacket.LS_CLK_FLAG, 0, 1, "L3", -1, controller, context),
+                    portraitScale(2, width),
+                    portraitScale(108, width) + bottomDisplacement,
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+
+            controller.addElement(createDigitalButton(
+                    VirtualControllerElement.EID_RSB,
+                    ControllerPacket.RS_CLK_FLAG, 0, 1, "R3", -1, controller, context),
+                    portraitScale(56, width),
+                    portraitScale(108, width) + bottomDisplacement,
+                    portraitScale(14, width),
+                    portraitScale(8, width)
+            );
+        }
+
+        if (config.showGuideButton) {
+            controller.addElement(createDigitalButton(VirtualControllerElement.EID_GDB,
+                            ControllerPacket.SPECIAL_BUTTON_FLAG, 0, 1, "GUIDE", -1, controller, context),
+                    portraitScale(35, width),
+                    portraitScale(114, width) + bottomDisplacement,
+                    portraitScale(10, width),
+                    portraitScale(6, width)
+            );
+        }
+
+        controller.setOpacity(config.oscOpacity);
+    }
+
     public static void createDefaultLayout(final VirtualController controller, final Context context) {
 
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(context);
+
+        // Portrait displays get their own default layout, and so does the landscape streaming
+        // activity when the device is physically held vertically (portrait OSC layer)
+        if (screen.widthPixels < screen.heightPixels) {
+            createPortraitDefaultLayout(controller, context, config, screen.widthPixels, screen.heightPixels);
+            return;
+        }
+        if (controller.isPortraitLayer()) {
+            createPortraitDefaultLayout(controller, context, config, screen.heightPixels, screen.widthPixels);
+            return;
+        }
 
         // Displace controls on the right by this amount of pixels to account for different aspect ratios
         int rightDisplacement = screen.widthPixels - screen.heightPixels * 16 / 9;
@@ -350,12 +532,22 @@ public class VirtualControllerConfigurationLoader {
         controller.setOpacity(config.oscOpacity);
     }
 
+    private static String getProfileKey(int elementId, final VirtualController controller, final Context context) {
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+
+        // Keep a separate saved layout for portrait and landscape
+        if (screen.widthPixels < screen.heightPixels || controller.isPortraitLayer()) {
+            return "portrait_" + elementId;
+        }
+        return "" + elementId;
+    }
+
     public static void saveProfile(final VirtualController controller,
                                    final Context context) {
         SharedPreferences.Editor prefEditor = context.getSharedPreferences(OSC_PREFERENCE, Activity.MODE_PRIVATE).edit();
 
         for (VirtualControllerElement element : controller.getElements()) {
-            String prefKey = ""+element.elementId;
+            String prefKey = getProfileKey(element.elementId, controller, context);
             try {
                 prefEditor.putString(prefKey, element.getConfiguration().toString());
             } catch (JSONException e) {
@@ -370,7 +562,7 @@ public class VirtualControllerConfigurationLoader {
         SharedPreferences pref = context.getSharedPreferences(OSC_PREFERENCE, Activity.MODE_PRIVATE);
 
         for (VirtualControllerElement element : controller.getElements()) {
-            String prefKey = ""+element.elementId;
+            String prefKey = getProfileKey(element.elementId, controller, context);
 
             String jsonConfig = pref.getString(prefKey, null);
             if (jsonConfig != null) {

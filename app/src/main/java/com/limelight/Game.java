@@ -53,6 +53,10 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Point;
 import android.graphics.Rect;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.hardware.input.InputManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
@@ -66,6 +70,7 @@ import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -73,10 +78,15 @@ import android.view.View;
 import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
 import android.view.View.OnTouchListener;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -86,13 +96,15 @@ import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Locale;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
-        PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
+        PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener,
+        SensorEventListener {
     private int lastButtonState = 0;
 
     // Only 2 touches are supported
@@ -147,6 +159,29 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView notificationOverlayView;
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
+
+    // Stream side drawer (edge swipe from the left side of the screen)
+    private View streamDrawerRoot;
+    private View streamDrawerScrim;
+    private View streamDrawerPanel;
+    private LinearLayout streamDrawerItems;
+    private float streamDrawerWidth;
+    private float streamDrawerEdgeWidth;
+    private int streamDrawerTouchSlop;
+    private boolean streamDrawerOpen;
+    private boolean streamDrawerTracking;
+    private boolean streamDrawerDragging;
+    private float streamDrawerDownX;
+    private float streamDrawerDownY;
+    private long streamDrawerLastMoveTime;
+    private float streamDrawerLastVelocity;
+    private float streamDrawerLastX;
+    private final ArrayList<MotionEvent> streamDrawerPendingEvents = new ArrayList<>();
+
+    // Physical device orientation tracking to rotate only the on-screen controls
+    private SensorManager sensorManager;
+    private Sensor accelerometer;
+    private int onScreenControlsRotation = 0;
 
     private MediaCodecDecoderRenderer decoderRenderer;
     private boolean reportedCrash;
@@ -272,6 +307,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         notificationOverlayView = findViewById(R.id.notificationOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
+
+        setupStreamDrawer();
+
+        // Track how the device is physically held so the on-screen controls can switch to their
+        // portrait layout without rotating the streaming activity itself
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        if (sensorManager != null) {
+            accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            if (accelerometer != null) {
+                sensorManager.registerListener(this, accelerometer, SensorManager.SENSOR_DELAY_UI);
+            }
+        }
 
         inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this, this);
 
@@ -507,11 +554,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (prefConfig.onscreenController) {
             // create virtual onscreen controller
-            virtualController = new VirtualController(controllerHandler,
-                    (FrameLayout)streamView.getParent(),
-                    this);
-            virtualController.refreshLayout();
-            virtualController.show();
+            createOnScreenControls();
         }
 
         if (prefConfig.usbDriver) {
@@ -1083,6 +1126,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Destroy the capture provider
         inputCaptureProvider.destroy();
+
+        if (sensorManager != null) {
+            sensorManager.unregisterListener(this);
+        }
     }
 
     @Override
@@ -1375,6 +1422,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Always return true, otherwise the back press will be propagated
             // up to the parent and finish the activity.
+            return true;
+        }
+
+        // Close the stream drawer with Back instead of exiting the stream
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && isStreamDrawerOpen()) {
+            closeStreamDrawer(true);
             return true;
         }
 
@@ -1810,6 +1863,428 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         else {
             // Up, Down, and Hover events are specific to the action index
             return sendTouchEventForPointer(view, event, eventType, event.getActionIndex());
+        }
+    }
+
+    private static final float STREAM_DRAWER_OPEN_FRACTION = 0.35f;
+    private static final float STREAM_DRAWER_FLING_VELOCITY = 0.45f; // Pixels per millisecond
+    private static final long STREAM_DRAWER_ANIM_DURATION = 180;
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        // While the drawer is being dragged out, it owns the gesture
+        if (streamDrawerDragging) {
+            handleStreamDrawerDrag(event);
+            return true;
+        }
+
+        // While the drawer is open, its overlay handles all touches
+        if (streamDrawerOpen) {
+            return super.dispatchTouchEvent(event);
+        }
+
+        // We are still deciding whether this edge touch is a drawer swipe
+        if (streamDrawerTracking) {
+            return handleStreamDrawerTracking(event);
+        }
+
+        if (isStreamDrawerEdgeTouch(event)) {
+            streamDrawerTracking = true;
+            streamDrawerDownX = event.getRawX();
+            streamDrawerDownY = event.getRawY();
+            streamDrawerLastMoveTime = 0;
+            streamDrawerLastVelocity = 0f;
+            streamDrawerPendingEvents.add(MotionEvent.obtain(event));
+            return true;
+        }
+
+        return super.dispatchTouchEvent(event);
+    }
+
+    private void setupStreamDrawer() {
+        ViewGroup content = findViewById(android.R.id.content);
+        streamDrawerRoot = LayoutInflater.from(this).inflate(R.layout.view_stream_drawer, content, false);
+        content.addView(streamDrawerRoot, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        streamDrawerScrim = streamDrawerRoot.findViewById(R.id.streamDrawerScrim);
+        streamDrawerPanel = streamDrawerRoot.findViewById(R.id.streamDrawerPanel);
+        streamDrawerItems = streamDrawerRoot.findViewById(R.id.streamDrawerItems);
+
+        streamDrawerWidth = getResources().getDimensionPixelSize(R.dimen.stream_drawer_width);
+        streamDrawerEdgeWidth = 20 * getResources().getDisplayMetrics().density;
+        streamDrawerTouchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+
+        TextView subtitle = streamDrawerRoot.findViewById(R.id.streamDrawerSubtitle);
+        subtitle.setText(getString(R.string.stream_drawer_subtitle, prefConfig.width, prefConfig.height, prefConfig.fps));
+
+        streamDrawerScrim.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeStreamDrawer(true);
+            }
+        });
+
+        // Park the panel off-screen until it is dragged out
+        streamDrawerPanel.setTranslationX(-streamDrawerWidth);
+        streamDrawerScrim.setAlpha(0f);
+        streamDrawerScrim.setClickable(false);
+
+        addStreamDrawerItem(R.drawable.ic_drawer_keyboard, R.string.stream_drawer_keyboard, new Runnable() {
+            @Override
+            public void run() {
+                toggleKeyboard();
+            }
+        });
+
+        addStreamDrawerItem(R.drawable.ic_drawer_osc, R.string.stream_drawer_onscreen_controls, new Runnable() {
+            @Override
+            public void run() {
+                toggleOnScreenControls();
+            }
+        });
+
+        addStreamDrawerItem(R.drawable.ic_drawer_stats, R.string.stream_drawer_perf_stats, new Runnable() {
+            @Override
+            public void run() {
+                boolean show = performanceOverlayView.getVisibility() != View.VISIBLE;
+                // The decoder only computes the stats when this flag is set (same prefConfig instance)
+                prefConfig.enablePerfOverlay = show;
+                performanceOverlayView.setVisibility(show ? View.VISIBLE : View.GONE);
+            }
+        });
+
+        addStreamDrawerItem(R.drawable.ic_drawer_close_app, R.string.stream_drawer_close_app, new Runnable() {
+            @Override
+            public void run() {
+                sendHostCloseFocusedApp();
+            }
+        });
+
+        addStreamDrawerItem(R.drawable.ic_drawer_disconnect, R.string.stream_drawer_disconnect, new Runnable() {
+            @Override
+            public void run() {
+                finish();
+            }
+        });
+    }
+
+    private void toggleOnScreenControls() {
+        if (controllerHandler == null) {
+            return;
+        }
+
+        if (virtualController != null) {
+            virtualController.removeElements();
+            virtualController = null;
+            prefConfig.onscreenController = false;
+        }
+        else {
+            createOnScreenControls();
+            prefConfig.onscreenController = true;
+        }
+
+        // The OSC elements are added to the content view after the drawer, so keep the drawer on top
+        streamDrawerRoot.bringToFront();
+    }
+
+    private void createOnScreenControls() {
+        virtualController = new VirtualController(controllerHandler,
+                (FrameLayout) streamView.getParent(), this);
+        if (onScreenControlsRotation != 0) {
+            // setLayerRotation() rebuilds the layout on the rotated portrait layer
+            virtualController.setLayerRotation(onScreenControlsRotation);
+        }
+        else {
+            virtualController.refreshLayout();
+        }
+        virtualController.show();
+    }
+
+    @Override
+    public void onSensorChanged(SensorEvent event) {
+        if (event.sensor.getType() != Sensor.TYPE_ACCELEROMETER) {
+            return;
+        }
+
+        updateOnScreenControlsRotation(event.values[0], event.values[1]);
+    }
+
+    @Override
+    public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
+    private int getDisplayRotation() {
+        Display display;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display = getDisplay();
+        }
+        else {
+            display = getWindowManager().getDefaultDisplay();
+        }
+        return display != null ? display.getRotation() : Surface.ROTATION_0;
+    }
+
+    private void updateOnScreenControlsRotation(float accelerometerX, float accelerometerY) {
+        // The accelerometer reports "up" at rest; negate it to get the direction of gravity
+        float downNaturalX = -accelerometerX;
+        float downNaturalY = -accelerometerY;
+
+        // Transform the down direction from the natural device frame into the streaming canvas.
+        // The streaming activity stays locked in landscape, so this tells us how the canvas is
+        // tilted relative to the user's hand.
+        float downX, downY;
+        switch (getDisplayRotation()) {
+            case Surface.ROTATION_90:
+                downX = downNaturalY;
+                downY = -downNaturalX;
+                break;
+            case Surface.ROTATION_180:
+                downX = -downNaturalX;
+                downY = -downNaturalY;
+                break;
+            case Surface.ROTATION_270:
+                downX = -downNaturalY;
+                downY = downNaturalX;
+                break;
+            default:
+                downX = downNaturalX;
+                downY = downNaturalY;
+                break;
+        }
+
+        // Device lying flat: no useful in-plane orientation
+        if (Math.abs(downX) < 2f && Math.abs(downY) < 2f) {
+            return;
+        }
+
+        int newRotation = onScreenControlsRotation;
+        float enterThreshold = newRotation == 0 ? 1.35f : 1.15f;
+        if (Math.abs(downX) > Math.abs(downY) * enterThreshold) {
+            // The device is held vertically: lay the controls out for portrait and rotate them
+            // so they stand upright for the user
+            newRotation = downX > 0 ? 90 : -90;
+        }
+        else if (newRotation != 0 && Math.abs(downY) > Math.abs(downX) * 1.15f) {
+            // Back to a regular landscape hold
+            newRotation = 0;
+        }
+
+        if (newRotation != onScreenControlsRotation) {
+            onScreenControlsRotation = newRotation;
+            if (virtualController != null) {
+                virtualController.setLayerRotation(onScreenControlsRotation);
+            }
+        }
+    }
+
+    private void sendHostCloseFocusedApp() {
+        if (conn == null) {
+            return;
+        }
+
+        short ctrlKey = keyboardTranslator.translate(KeyEvent.KEYCODE_CTRL_LEFT, -1);
+        short altKey = keyboardTranslator.translate(KeyEvent.KEYCODE_ALT_LEFT, -1);
+        short f4Key = keyboardTranslator.translate(KeyEvent.KEYCODE_F4, -1);
+        if (ctrlKey == 0 || altKey == 0 || f4Key == 0) {
+            return;
+        }
+
+        // Ctrl+Alt+F4 kills the window/application that currently has focus on the host (SuperF4).
+        // Mirror the sequence of a hardware keyboard: Ctrl down, Alt down, F4 down+up, Alt up, Ctrl up.
+        byte ctrlAlt = (byte)(KeyboardPacket.MODIFIER_CTRL | KeyboardPacket.MODIFIER_ALT);
+        conn.sendKeyboardInput(ctrlKey, KeyboardPacket.KEY_DOWN, KeyboardPacket.MODIFIER_CTRL, (byte)0);
+        conn.sendKeyboardInput(altKey, KeyboardPacket.KEY_DOWN, ctrlAlt, (byte)0);
+        conn.sendKeyboardInput(f4Key, KeyboardPacket.KEY_DOWN, ctrlAlt, (byte)0);
+        conn.sendKeyboardInput(f4Key, KeyboardPacket.KEY_UP, ctrlAlt, (byte)0);
+        conn.sendKeyboardInput(altKey, KeyboardPacket.KEY_UP, KeyboardPacket.MODIFIER_CTRL, (byte)0);
+        conn.sendKeyboardInput(ctrlKey, KeyboardPacket.KEY_UP, (byte)0, (byte)0);
+    }
+
+    private void addStreamDrawerItem(int iconResId, int titleResId, final Runnable action) {
+        View item = LayoutInflater.from(this).inflate(R.layout.stream_drawer_item, streamDrawerItems, false);
+        ((ImageView) item.findViewById(R.id.streamDrawerItemIcon)).setImageResource(iconResId);
+        ((TextView) item.findViewById(R.id.streamDrawerItemTitle)).setText(titleResId);
+        item.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closeStreamDrawer(true);
+                v.post(action);
+            }
+        });
+        streamDrawerItems.addView(item);
+    }
+
+    private boolean isStreamDrawerEdgeTouch(MotionEvent event) {
+        if (event.getActionMasked() != MotionEvent.ACTION_DOWN || event.getPointerCount() != 1) {
+            return false;
+        }
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER) {
+            return false;
+        }
+        return event.getRawX() <= streamDrawerEdgeWidth;
+    }
+
+    private boolean isStreamDrawerOpen() {
+        return streamDrawerOpen || streamDrawerDragging;
+    }
+
+    private boolean handleStreamDrawerTracking(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getRawX() - streamDrawerDownX;
+                float dy = event.getRawY() - streamDrawerDownY;
+
+                if (dx > streamDrawerTouchSlop && dx > Math.abs(dy)) {
+                    // Swiping from the left edge towards the center: take over the gesture
+                    recycleStreamDrawerPendingEvents();
+                    streamDrawerTracking = false;
+                    streamDrawerDragging = true;
+                    beginStreamDrawerDrag();
+                    updateStreamDrawerDrag(event);
+                    return true;
+                }
+
+                if (Math.abs(dy) > streamDrawerTouchSlop && Math.abs(dy) > dx) {
+                    // Vertical motion: not a drawer swipe, hand it over to the stream untouched
+                    replayStreamDrawerPendingEvents(event);
+                    return true;
+                }
+
+                streamDrawerPendingEvents.add(MotionEvent.obtain(event));
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                // Not a drawer swipe (tap or multi-touch): hand it over to the stream untouched
+                replayStreamDrawerPendingEvents(event);
+                return true;
+            default:
+                streamDrawerPendingEvents.add(MotionEvent.obtain(event));
+                return true;
+        }
+    }
+
+    private void replayStreamDrawerPendingEvents(MotionEvent current) {
+        streamDrawerTracking = false;
+        for (int i = 0; i < streamDrawerPendingEvents.size(); i++) {
+            MotionEvent pending = streamDrawerPendingEvents.get(i);
+            super.dispatchTouchEvent(pending);
+            pending.recycle();
+        }
+        streamDrawerPendingEvents.clear();
+        super.dispatchTouchEvent(current);
+    }
+
+    private void recycleStreamDrawerPendingEvents() {
+        for (int i = 0; i < streamDrawerPendingEvents.size(); i++) {
+            streamDrawerPendingEvents.get(i).recycle();
+        }
+        streamDrawerPendingEvents.clear();
+    }
+
+    private void beginStreamDrawerDrag() {
+        // The OSC may be added to the content view after the drawer, so make sure we're on top
+        streamDrawerRoot.bringToFront();
+        streamDrawerPanel.animate().cancel();
+        streamDrawerScrim.animate().cancel();
+        streamDrawerScrim.setClickable(true);
+        streamDrawerOpen = false;
+        streamDrawerLastVelocity = 0f;
+        streamDrawerLastMoveTime = 0;
+        setStreamDrawerOffset(0f);
+    }
+
+    private void updateStreamDrawerDrag(MotionEvent event) {
+        float rawX = event.getRawX();
+        long now = event.getEventTime();
+
+        if (streamDrawerLastMoveTime != 0 && now > streamDrawerLastMoveTime) {
+            streamDrawerLastVelocity = (rawX - streamDrawerLastX) / (float)(now - streamDrawerLastMoveTime);
+        }
+        streamDrawerLastMoveTime = now;
+        streamDrawerLastX = rawX;
+
+        setStreamDrawerOffset(rawX - streamDrawerDownX - streamDrawerTouchSlop);
+    }
+
+    private void handleStreamDrawerDrag(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                updateStreamDrawerDrag(event);
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                streamDrawerDragging = false;
+
+                float dx = event.getRawX() - streamDrawerDownX - streamDrawerTouchSlop;
+                boolean fling = streamDrawerLastVelocity > STREAM_DRAWER_FLING_VELOCITY &&
+                        event.getEventTime() - streamDrawerLastMoveTime < 100;
+                boolean show = event.getActionMasked() == MotionEvent.ACTION_UP &&
+                        (dx >= streamDrawerWidth * STREAM_DRAWER_OPEN_FRACTION || fling);
+
+                animateStreamDrawer(show);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    private void setStreamDrawerOffset(float offset) {
+        float clamped = Math.max(0f, Math.min(streamDrawerWidth, offset));
+        streamDrawerPanel.setTranslationX(clamped - streamDrawerWidth);
+        streamDrawerScrim.setAlpha(clamped / streamDrawerWidth);
+    }
+
+    private void animateStreamDrawer(final boolean open) {
+        streamDrawerOpen = open;
+
+        float current = Math.max(0f, Math.min(streamDrawerWidth,
+                streamDrawerPanel.getTranslationX() + streamDrawerWidth));
+        float target = open ? streamDrawerWidth : 0f;
+        long duration = (long)(STREAM_DRAWER_ANIM_DURATION * Math.abs(target - current) / streamDrawerWidth);
+        if (duration < 60) {
+            duration = 60;
+        }
+
+        streamDrawerPanel.animate().cancel();
+        streamDrawerScrim.animate().cancel();
+        streamDrawerScrim.setClickable(true);
+
+        streamDrawerPanel.animate()
+                .translationX(target - streamDrawerWidth)
+                .setDuration(duration)
+                .setInterpolator(new DecelerateInterpolator())
+                .start();
+
+        streamDrawerScrim.animate()
+                .alpha(open ? 1f : 0f)
+                .setDuration(duration)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!streamDrawerOpen) {
+                            streamDrawerScrim.setClickable(false);
+                        }
+                    }
+                })
+                .start();
+    }
+
+    private void closeStreamDrawer(boolean animate) {
+        if (animate) {
+            animateStreamDrawer(false);
+        }
+        else {
+            streamDrawerOpen = false;
+            streamDrawerDragging = false;
+            streamDrawerTracking = false;
+            streamDrawerPanel.animate().cancel();
+            streamDrawerScrim.animate().cancel();
+            setStreamDrawerOffset(0f);
+            streamDrawerScrim.setClickable(false);
         }
     }
 

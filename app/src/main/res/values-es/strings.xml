@@ -285,4 +285,12 @@
     <string name="title_seekbar_vibrate_fallback_strength">Ajustar la intensidad del ruido emulado</string>
     <string name="summary_seekbar_vibrate_fallback_strength">Amplifica o reduce la intensidad de la vibración de tu dispositivo</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
+
+    <string name="stream_drawer_title">Moonlight</string>
+    <string name="stream_drawer_subtitle">%1$d×%2$d · %3$d FPS</string>
+    <string name="stream_drawer_keyboard">Teclado en pantalla</string>
+    <string name="stream_drawer_onscreen_controls">Controles en pantalla</string>
+    <string name="stream_drawer_perf_stats">Estadísticas de rendimiento</string>
+    <string name="stream_drawer_close_app">Matar app (SuperF4)</string>
+    <string name="stream_drawer_disconnect">Desconectar</string>
 </resources>

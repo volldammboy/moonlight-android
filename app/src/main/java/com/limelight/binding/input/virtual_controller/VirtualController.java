@@ -8,6 +8,7 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -52,6 +53,11 @@ public class VirtualController {
 
     private FrameLayout frame_layout = null;
 
+    // Container of every OSC view. It is rotated when the device is held vertically while the
+    // streaming activity stays in landscape, so the controls stay upright for the user.
+    private final FrameLayout oscLayer;
+    private int layerRotation = 0;
+
     ControllerMode currentMode = ControllerMode.Active;
     ControllerInputContext inputContext = new ControllerInputContext();
 
@@ -64,6 +70,7 @@ public class VirtualController {
         this.frame_layout = layout;
         this.context = context;
         this.handler = new Handler(Looper.getMainLooper());
+        this.oscLayer = new FrameLayout(context);
 
         buttonConfigure = new Button(context);
         buttonConfigure.setAlpha(0.25f);
@@ -119,12 +126,9 @@ public class VirtualController {
     }
 
     public void removeElements() {
-        for (VirtualControllerElement element : elements) {
-            frame_layout.removeView(element);
-        }
         elements.clear();
-
-        frame_layout.removeView(buttonConfigure);
+        oscLayer.removeAllViews();
+        frame_layout.removeView(oscLayer);
     }
 
     public void setOpacity(int opacity) {
@@ -139,7 +143,7 @@ public class VirtualController {
         FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(width, height);
         layoutParams.setMargins(x, y, 0, 0);
 
-        frame_layout.addView(element, layoutParams);
+        oscLayer.addView(element, layoutParams);
     }
 
     public List<VirtualControllerElement> getElements() {
@@ -155,19 +159,52 @@ public class VirtualController {
     public void refreshLayout() {
         removeElements();
 
+        setupOscLayer();
+
         DisplayMetrics screen = context.getResources().getDisplayMetrics();
 
-        int buttonSize = (int)(screen.heightPixels*0.06f);
+        int buttonSize = (int)(Math.min(screen.widthPixels, screen.heightPixels)*0.06f);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(buttonSize, buttonSize);
         params.leftMargin = 15;
         params.topMargin = 15;
-        frame_layout.addView(buttonConfigure, params);
+        oscLayer.addView(buttonConfigure, params);
 
         // Start with the default layout
         VirtualControllerConfigurationLoader.createDefaultLayout(this, context);
 
         // Apply user preferences onto the default layout
         VirtualControllerConfigurationLoader.loadFromPreferences(this, context);
+    }
+
+    private void setupOscLayer() {
+        DisplayMetrics screen = context.getResources().getDisplayMetrics();
+
+        FrameLayout.LayoutParams params;
+        if (layerRotation != 0 && screen.widthPixels > screen.heightPixels) {
+            // The activity stays in landscape, but the device is held vertically: use a portrait
+            // shaped surface and rotate it so the controls face the user
+            params = new FrameLayout.LayoutParams(screen.heightPixels, screen.widthPixels, Gravity.CENTER);
+            oscLayer.setRotation(layerRotation);
+        }
+        else {
+            params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT);
+            oscLayer.setRotation(0);
+        }
+
+        frame_layout.addView(oscLayer, params);
+    }
+
+    // 0 = normal landscape layout; 90 or -90 = the device is held vertically
+    public void setLayerRotation(int rotation) {
+        if (this.layerRotation != rotation) {
+            this.layerRotation = rotation;
+            refreshLayout();
+        }
+    }
+
+    public boolean isPortraitLayer() {
+        return layerRotation != 0;
     }
 
     public ControllerMode getControllerMode() {

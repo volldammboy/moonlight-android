@@ -303,4 +303,12 @@
     <string name="analogscroll_none">None (both sticks move the mouse)</string>
     <string name="analogscroll_right">Right analog stick</string>
     <string name="analogscroll_left">Left analog stick</string>
+
+    <string name="stream_drawer_title">Moonlight</string>
+    <string name="stream_drawer_subtitle">%1$d×%2$d · %3$d FPS</string>
+    <string name="stream_drawer_keyboard">On-screen keyboard</string>
+    <string name="stream_drawer_onscreen_controls">On-screen controls</string>
+    <string name="stream_drawer_perf_stats">Performance statistics</string>
+    <string name="stream_drawer_close_app">Kill app (SuperF4)</string>
+    <string name="stream_drawer_disconnect">Disconnect</string>
 </resources>
